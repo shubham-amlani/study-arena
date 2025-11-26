@@ -9,15 +9,154 @@ import {
   collection,
   query,
   where,
-  orderBy,
-  limit,
   getDocs,
   serverTimestamp,
 } from "firebase/firestore";
-import axios from "axios";
 
-const EXAMS = ["NIMCET", "JEE", "GATE", "CAT", "Other"];
+// ---------- constants ----------
+const EXAM_OPTIONS = [
+  "NIMCET",
+  "JEE",
+  "GATE",
+  "CAT",
+  "SSC",
+  "Banking",
+  "Other",
+];
+const BASE_ELO = 250;
 
+// ---------- helpers ----------
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function dayDiff(a, b) {
+  if (!a || !b) return 0;
+  const d1 = new Date(a);
+  const d2 = new Date(b);
+  return Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
+}
+
+function groupLogsByDate(logs) {
+  const map = new Map();
+  logs.forEach((log) => {
+    const date = log.date || todayStr();
+    if (!map.has(date)) map.set(date, []);
+    map.get(date).push(log);
+  });
+  const entries = Array.from(map.entries()).sort(
+    (a, b) => new Date(b[0]) - new Date(a[0])
+  );
+  return entries;
+}
+
+function getLast7DaysSummary(logs) {
+  const days = [];
+  const today = new Date();
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString("en-IN", { weekday: "short" });
+    const total = logs
+      .filter((l) => l.date === key)
+      .reduce((s, l) => s + (l.hours || 0), 0);
+    days.push({ date: key, label, total });
+  }
+  return days;
+}
+
+// ---------- icons (simple clean SVGs) ----------
+function IconDashboard({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+    >
+      <rect x="3" y="4" width="8" height="7" rx="2" stroke="currentColor" />
+      <rect x="13" y="4" width="8" height="5" rx="2" stroke="currentColor" />
+      <rect x="3" y="13" width="8" height="7" rx="2" stroke="currentColor" />
+      <rect x="13" y="11" width="8" height="9" rx="2" stroke="currentColor" />
+    </svg>
+  );
+}
+
+function IconHistory({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+    >
+      <path
+        d="M5 12a7 7 0 1 1 2.05 4.95"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5 8v4h4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 8v4l2.5 1.5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function IconCommunity({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+    >
+      <circle cx="7" cy="8" r="3" stroke="currentColor" />
+      <circle cx="17" cy="8" r="3" stroke="currentColor" />
+      <circle cx="12" cy="17" r="3" stroke="currentColor" />
+      <path
+        d="M4 19c.3-1.8 1.8-3 3-3"
+        stroke="currentColor"
+        strokeLinecap="round"
+      />
+      <path
+        d="M20 19c-.3-1.8-1.8-3-3-3"
+        stroke="currentColor"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconProfile({ className }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+    >
+      <circle cx="12" cy="8" r="3" stroke="currentColor" />
+      <path
+        d="M5 19c1.2-2.3 3.4-3.5 7-3.5s5.8 1.2 7 3.5"
+        stroke="currentColor"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+// ---------- App root ----------
 function App() {
   const [firebaseUser, setFirebaseUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -32,12 +171,12 @@ function App() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-sky-900">
-        <div className="animate-pulse text-center">
-          <div className="mb-2 text-sm text-sky-300">Booting Arena…</div>
-          <div className="text-2xl font-semibold tracking-tight">
-            Study <span className="text-sky-400">Arena</span>
+      <div className="min-h-screen flex items-center justify-center bg-slate-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-11 w-11 rounded-2xl bg-slate-900 border border-slate-700 flex items-center justify-center">
+            <div className="h-5 w-5 rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
           </div>
+          <p className="text-sm text-slate-300">Opening your Study Arena…</p>
         </div>
       </div>
     );
@@ -50,6 +189,7 @@ function App() {
   return <MainApp firebaseUser={firebaseUser} />;
 }
 
+// ---------- Auth screen ----------
 function AuthScreen() {
   const [loading, setLoading] = useState(false);
 
@@ -59,347 +199,606 @@ function AuthScreen() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       console.error(err);
-      alert("Login failed. Check console for details.");
+      alert("Login failed. Please check console for details.");
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-sky-900 flex flex-col items-center justify-center px-6">
-      <div className="max-w-md w-full bg-white/5 backdrop-blur-xl border border-white/10 rounded-3xl p-6 shadow-[0_0_40px_rgba(56,189,248,.25)]">
-        <div className="flex items-center gap-3 mb-4">
-          <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-sky-400 to-indigo-500 flex items-center justify-center text-xl">
-            🎯
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-sky-950 px-4">
+      <div className="w-full max-w-md bg-slate-950/70 rounded-3xl shadow-[0_0_60px_rgba(56,189,248,0.25)] border border-slate-800 p-6">
+        <div className="flex items-center gap-3 mb-5">
+          <div className="h-10 w-10 rounded-2xl bg-sky-500/20 border border-sky-400/60 flex items-center justify-center">
+            <span className="text-sm font-semibold text-sky-100">SA</span>
           </div>
           <div>
-            <h1 className="text-xl font-semibold">Study Arena</h1>
-            <p className="text-xs text-slate-300">
-              Competitive study + Elo rating = addiction 😈
+            <h1 className="text-lg font-semibold tracking-tight text-slate-50">
+              Study Arena
+            </h1>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Serious prep. Clean tracking. Competitive grind.
             </p>
           </div>
         </div>
 
-        <ul className="text-xs text-slate-300 space-y-1 mb-4">
-          <li>• Log your daily study grind</li>
-          <li>• Take quick timed quizzes</li>
-          <li>• Elo rating that goes up/down like chess</li>
-        </ul>
+        <div className="space-y-1.5 text-xs text-slate-300 mb-4">
+          <p>• Track daily hours with proper history.</p>
+          <p>• See how other students are grinding today.</p>
+          <p>• Elo-style rating that moves with your effort.</p>
+        </div>
 
         <button
           onClick={handleGoogleLogin}
           disabled={loading}
-          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-full bg-white text-slate-900 text-sm font-medium hover:bg-slate-100 transition"
+          className="w-full flex items-center justify-center gap-2 rounded-full bg-white text-slate-900 text-sm font-medium py-2.5 hover:bg-slate-100 transition disabled:opacity-70"
         >
+          <div className="h-5 w-5 rounded-full bg-slate-200 flex items-center justify-center text-[11px] font-semibold text-slate-800">
+            G
+          </div>
           <span>Continue with Google</span>
           {loading && (
-            <span className="animate-spin border border-slate-400 border-t-transparent rounded-full h-4 w-4" />
+            <span className="h-3 w-3 rounded-full border-2 border-slate-500 border-t-transparent animate-spin" />
           )}
         </button>
 
-        <p className="text-[11px] text-slate-400 mt-3 text-center">
-          One tap. No forms. Just log in and start grinding.
+        <p className="mt-3 text-[11px] text-slate-400 text-center">
+          No passwords, no forms. Just your Google account.
         </p>
       </div>
     </div>
   );
 }
 
+// ---------- MainApp shell ----------
 function MainApp({ firebaseUser }) {
   const [userDoc, setUserDoc] = useState(null);
-  const [activeTab, setActiveTab] = useState("home");
-  const [loadingUserDoc, setLoadingUserDoc] = useState(true);
-  const [todayLogs, setTodayLogs] = useState([]);
-  const [refreshLogsToggle, setRefreshLogsToggle] = useState(false);
+  const [loadingUser, setLoadingUser] = useState(true);
+  const [activeTab, setActiveTab] = useState("dashboard");
 
-  // Load or create user document
+  const [todayLogs, setTodayLogs] = useState([]);
+  const [allLogs, setAllLogs] = useState([]);
+  const [communityToday, setCommunityToday] = useState([]);
+  const [allUsersMap, setAllUsersMap] = useState({});
+  const [refreshToken, setRefreshToken] = useState(0);
+
+  // load or create user doc
   useEffect(() => {
-    async function load() {
-      setLoadingUserDoc(true);
+    async function loadUser() {
+      setLoadingUser(true);
       try {
         const ref = doc(db, "users", firebaseUser.uid);
         const snap = await getDoc(ref);
-
         if (snap.exists()) {
-          setUserDoc(snap.data());
+          const data = snap.data();
+          setUserDoc({
+            displayName:
+              data.displayName || firebaseUser.displayName || "Grinder",
+            exams: Array.isArray(data.exams) ? data.exams : [],
+            elo:
+              typeof data.elo === "number" && !Number.isNaN(data.elo)
+                ? data.elo
+                : BASE_ELO,
+            streak: data.streak || 0,
+            lastStudyDate: data.lastStudyDate || null,
+            totalHours:
+              typeof data.totalHours === "number" ? data.totalHours : 0,
+            dailyGoalHours:
+              typeof data.dailyGoalHours === "number" ? data.dailyGoalHours : 4,
+            createdAt: data.createdAt || null,
+          });
         } else {
           const base = {
             displayName: firebaseUser.displayName || "Grinder",
-            exam: null,
-            elo: 1200,
+            exams: [],
+            elo: BASE_ELO,
             streak: 0,
             lastStudyDate: null,
+            totalHours: 0,
+            dailyGoalHours: 4,
             createdAt: serverTimestamp(),
           };
           await setDoc(ref, base);
-          setUserDoc(base);
+          setUserDoc({
+            ...base,
+            createdAt: null,
+          });
         }
       } catch (err) {
-        console.error(
-          "Failed to load user doc, falling back to local only",
-          err
-        );
-        // Fallback so UI still works even if Firestore is blocked/offline
-        const base = {
+        console.error("Failed to load user doc", err);
+        const fallback = {
           displayName: firebaseUser.displayName || "Grinder",
-          exam: null,
-          elo: 1200,
+          exams: [],
+          elo: BASE_ELO,
           streak: 0,
           lastStudyDate: null,
+          totalHours: 0,
+          dailyGoalHours: 4,
           createdAt: null,
         };
-        setUserDoc(base);
+        setUserDoc(fallback);
       } finally {
-        setLoadingUserDoc(false);
+        setLoadingUser(false);
       }
     }
 
     if (firebaseUser?.uid) {
-      load();
+      loadUser();
     }
   }, [firebaseUser]);
 
-  // load today logs
+  // load all users (for community names + elos)
+  useEffect(() => {
+    async function loadUsers() {
+      try {
+        const snap = await getDocs(collection(db, "users"));
+        const map = {};
+        snap.forEach((d) => {
+          map[d.id] = d.data();
+        });
+        setAllUsersMap(map);
+      } catch (err) {
+        console.error("Failed to load all users", err);
+      }
+    }
+    loadUsers();
+  }, [refreshToken]);
+
+  // load all logs for current user
   useEffect(() => {
     async function loadLogs() {
+      if (!firebaseUser?.uid) return;
       try {
-        const today = new Date().toISOString().slice(0, 10);
         const logsRef = collection(db, "studyLogs");
-
-        // simpler query: only filter by userId in Firestore
         const q = query(logsRef, where("userId", "==", firebaseUser.uid));
-
         const snap = await getDocs(q);
-        const list = [];
-
+        const all = [];
         snap.forEach((d) => {
-          const data = d.data();
-          // filter by today's date on the client
-          if (data.date === today) {
-            list.push({ id: d.id, ...data });
+          all.push({ id: d.id, ...d.data() });
+        });
+        all.sort((a, b) => {
+          const da = a.date || todayStr();
+          const db = b.date || todayStr();
+          if (da === db) {
+            const ta = a.createdAt?.seconds || 0;
+            const tb = b.createdAt?.seconds || 0;
+            return tb - ta;
           }
+          return new Date(db) - new Date(da);
         });
+        setAllLogs(all);
 
-        // sort by createdAt (newest first) on the client
-        list.sort((a, b) => {
-          const aTime = a.createdAt?.seconds || 0;
-          const bTime = b.createdAt?.seconds || 0;
-          return bTime - aTime;
-        });
-
-        setTodayLogs(list);
+        const t = todayStr();
+        setTodayLogs(all.filter((l) => l.date === t));
       } catch (err) {
-        console.error("Failed to load study logs, using empty list", err);
+        console.error("Failed to load logs", err);
+        setAllLogs([]);
         setTodayLogs([]);
       }
     }
 
-    if (firebaseUser?.uid) {
-      loadLogs();
-    }
-  }, [firebaseUser, refreshLogsToggle]);
+    loadLogs();
+  }, [firebaseUser, refreshToken]);
 
-  async function updateUserDoc(patch) {
-    const ref = doc(db, "users", firebaseUser.uid);
-    const newDoc = { ...(userDoc || {}), ...patch };
+  // if totalHours not stored yet, derive from logs once
+  useEffect(() => {
+    async function backfillTotalHours() {
+      if (!userDoc || allLogs.length === 0) return;
+      const current =
+        typeof userDoc.totalHours === "number" ? userDoc.totalHours : 0;
+      if (current > 0) return;
+      const sum = allLogs.reduce((s, l) => s + (l.hours || 0), 0);
+      if (sum > 0) {
+        await persistUserDoc({ totalHours: sum });
+      }
+    }
+    backfillTotalHours();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userDoc, allLogs]);
+
+  // load community (today's total hours per user)
+  useEffect(() => {
+    async function loadCommunity() {
+      try {
+        const t = todayStr();
+        const logsRef = collection(db, "studyLogs");
+        const q = query(logsRef, where("date", "==", t));
+        const snap = await getDocs(q);
+
+        const totals = new Map();
+        snap.forEach((d) => {
+          const data = d.data();
+          const prev = totals.get(data.userId) || 0;
+          totals.set(data.userId, prev + (data.hours || 0));
+        });
+
+        const arr = Array.from(totals.entries())
+          .map(([userId, totalHours]) => {
+            const userData = allUsersMap[userId] || {};
+            return {
+              userId,
+              totalHours,
+              displayName: userData.displayName || "Student",
+              elo: typeof userData.elo === "number" ? userData.elo : BASE_ELO,
+            };
+          })
+          .sort((a, b) => b.totalHours - a.totalHours);
+
+        setCommunityToday(arr);
+      } catch (err) {
+        console.error("Failed to load community data", err);
+        setCommunityToday([]);
+      }
+    }
+
+    loadCommunity();
+  }, [allUsersMap, refreshToken]);
+
+  async function persistUserDoc(patch) {
+    if (!userDoc) return;
+    const newDoc = { ...userDoc, ...patch };
     setUserDoc(newDoc);
-    await setDoc(ref, newDoc, { merge: true });
+    try {
+      const ref = doc(db, "users", firebaseUser.uid);
+      await setDoc(ref, newDoc, { merge: true });
+    } catch (err) {
+      console.error("Failed to save user doc", err);
+    }
   }
 
-  if (loadingUserDoc || !userDoc) {
+  async function handleAddStudySession(hours, description) {
+    if (!firebaseUser?.uid || !userDoc) return;
+    const h = parseFloat(hours || "0");
+    if (h <= 0) return;
+
+    const t = todayStr();
+
+    // 1. add log
+    try {
+      await addDoc(collection(db, "studyLogs"), {
+        userId: firebaseUser.uid,
+        date: t,
+        hours: h,
+        what: description.trim(),
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error("Failed to save study log", err);
+      alert("Could not save study log. Check console for details.");
+      return;
+    }
+
+    // 2. update streak + totalHours locally & Firestore
+    let streak = userDoc.streak || 0;
+    const lastDate = userDoc.lastStudyDate;
+    if (!lastDate) {
+      streak = 1;
+    } else {
+      const diff = dayDiff(lastDate, t);
+      if (diff === 0) {
+        // same day, keep streak
+      } else if (diff === 1) {
+        streak += 1;
+      } else if (diff > 1) {
+        streak = 1;
+      }
+    }
+
+    const newTotalHours = (userDoc.totalHours || 0) + h;
+    let newElo = userDoc.elo || BASE_ELO;
+
+    // 3. recompute Elo based on today's ranking
+    try {
+      const logsRef = collection(db, "studyLogs");
+      const q = query(logsRef, where("date", "==", t));
+      const snap = await getDocs(q);
+
+      const totals = new Map();
+      snap.forEach((d) => {
+        const data = d.data();
+        const prev = totals.get(data.userId) || 0;
+        totals.set(data.userId, prev + (data.hours || 0));
+      });
+
+      const sorted = Array.from(totals.entries()).sort((a, b) => b[1] - a[1]);
+      const n = sorted.length;
+      const idx = sorted.findIndex(([id]) => id === firebaseUser.uid);
+
+      if (idx !== -1 && n > 1) {
+        const percentile = idx / (n - 1); // 0 = best, 1 = worst
+        let delta = 0;
+        if (percentile <= 0.2) delta = 24;
+        else if (percentile <= 0.4) delta = 14;
+        else if (percentile <= 0.7) delta = 0;
+        else delta = -8;
+
+        newElo = Math.max(100, newElo + delta);
+      }
+    } catch (err) {
+      console.error("Failed to recalc elo", err);
+    }
+
+    await persistUserDoc({
+      streak,
+      lastStudyDate: t,
+      totalHours: newTotalHours,
+      elo: newElo,
+    });
+
+    setRefreshToken((x) => x + 1);
+  }
+
+  if (loadingUser || !userDoc) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-100">
-        Loading your arena…
+      <div className="min-h-screen flex items-center justify-center bg-slate-950">
+        <p className="text-sm text-slate-300">Loading your workspace…</p>
       </div>
     );
   }
 
-  const needsExam = !userDoc.exam;
+  const todayTotalHours = todayLogs.reduce(
+    (sum, log) => sum + (log.hours || 0),
+    0
+  );
+
+  const communityRank =
+    communityToday.findIndex((c) => c.userId === firebaseUser.uid) + 1 || null;
+  const communityCount = communityToday.length;
+
+  const weeklySummary = getLast7DaysSummary(allLogs);
+  const dailyGoal = userDoc.dailyGoalHours || 4;
+  const todayProgress = Math.min(
+    1,
+    dailyGoal > 0 ? todayTotalHours / dailyGoal : 0
+  );
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-50 flex flex-col pb-20">
-      <div className="px-4 pt-4 pb-2 flex items-center justify-between">
-        <div>
-          <div className="text-xs text-slate-400">Welcome back,</div>
-          <div className="text-lg font-semibold">
-            {userDoc.displayName || "Grinder"}
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-950 to-slate-900 flex flex-col">
+      {/* Top app bar */}
+      <header className="h-14 px-4 flex items-center justify-between border-b border-slate-800 bg-slate-950/80 backdrop-blur-sm sticky top-0 z-20">
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-2xl bg-sky-500/20 border border-sky-500/70 flex items-center justify-center">
+            <span className="text-[11px] font-semibold text-sky-100">SA</span>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400 uppercase tracking-[0.15em]">
+              Study Arena
+            </div>
+            <div className="text-sm font-medium text-slate-50">
+              Competitive prep tracker
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          {userDoc.exam && (
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/40">
-              {userDoc.exam} prep
-            </span>
-          )}
+        <div className="flex items-center gap-3">
+          <div className="text-right">
+            <div className="text-xs font-medium text-slate-50 line-clamp-1 max-w-[140px]">
+              {userDoc.displayName}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Elo {Math.round(userDoc.elo || BASE_ELO)}
+            </div>
+          </div>
           <button
             onClick={() => signOut(auth)}
-            className="text-[11px] px-2 py-1 rounded-full border border-slate-700 text-slate-300 hover:bg-slate-800/60"
+            className="text-[11px] px-2.5 py-1 rounded-full border border-slate-700 text-slate-200 hover:bg-slate-800/80"
           >
             Logout
           </button>
         </div>
-      </div>
+      </header>
 
-      <main className="flex-1 px-4 pb-4 space-y-3 overflow-y-auto">
-        {!needsExam && (
-          <HeaderStats elo={userDoc.elo || 1200} streak={userDoc.streak || 0} />
-        )}
+      {/* content */}
+      <main className="flex-1 px-4 pb-20 pt-3 max-w-5xl w-full mx-auto">
+        <TopSummaryRow
+          userDoc={userDoc}
+          todayTotalHours={todayTotalHours}
+          communityRank={communityRank}
+          communityCount={communityCount}
+          weeklySummary={weeklySummary}
+          todayProgress={todayProgress}
+          dailyGoal={dailyGoal}
+        />
 
-        {needsExam ? (
-          <ExamPicker onPick={(exam) => updateUserDoc({ exam })} />
-        ) : activeTab === "home" ? (
-          <HomeTab
-            userDoc={userDoc}
-            onUserDocChange={updateUserDoc}
-            todayLogs={todayLogs}
-            onNeedRefreshLogs={() => setRefreshLogsToggle((x) => !x)}
-          />
-        ) : activeTab === "quiz" ? (
-          <QuizTab userDoc={userDoc} onUserDocChange={updateUserDoc} />
-        ) : (
-          <ProfileTab userDoc={userDoc} />
-        )}
+        <div className="mt-4">
+          {activeTab === "dashboard" && (
+            <DashboardTab
+              todayLogs={todayLogs}
+              onAddStudySession={handleAddStudySession}
+              todayTotalHours={todayTotalHours}
+              dailyGoal={dailyGoal}
+              weeklySummary={weeklySummary}
+            />
+          )}
+          {activeTab === "history" && (
+            <HistoryTab
+              allLogs={allLogs}
+              totalHours={userDoc.totalHours || 0}
+            />
+          )}
+          {activeTab === "community" && (
+            <CommunityTab
+              communityToday={communityToday}
+              currentUserId={firebaseUser.uid}
+            />
+          )}
+          {activeTab === "profile" && (
+            <ProfileTab userDoc={userDoc} onChangeUser={persistUserDoc} />
+          )}
+        </div>
       </main>
 
+      {/* bottom nav */}
       <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
     </div>
   );
 }
 
-function HeaderStats({ elo, streak }) {
+// ---------- top summary ----------
+function TopSummaryRow({
+  userDoc,
+  todayTotalHours,
+  communityRank,
+  communityCount,
+  weeklySummary,
+  todayProgress,
+  dailyGoal,
+}) {
+  const weekTotal = weeklySummary.reduce((s, d) => s + d.total, 0);
+  const averagePerDay = weeklySummary.length
+    ? weekTotal / weeklySummary.length
+    : 0;
+
+  let consistencyLabel = "Warming up";
+  if (averagePerDay >= dailyGoal * 0.9) consistencyLabel = "On fire";
+  else if (averagePerDay >= dailyGoal * 0.6) consistencyLabel = "On track";
+  else if (averagePerDay > 0) consistencyLabel = "Needs push";
+
   return (
-    <div className="grid grid-cols-3 gap-3 mb-1">
-      <div className="rounded-2xl bg-white/5 border border-white/10 p-3">
-        <div className="text-[10px] uppercase tracking-[0.12em] text-slate-400">
-          Elo Rating
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <SummaryCard
+        label="Today"
+        value={`${todayTotalHours.toFixed(1)} h`}
+        hint={`Goal ${dailyGoal} h`}
+        color="sky"
+      />
+      <SummaryCard
+        label="Streak"
+        value={`${userDoc.streak || 0} days`}
+        hint="Continuous study days"
+        color="emerald"
+      />
+      <SummaryCard
+        label="Total hours"
+        value={`${(userDoc.totalHours || 0).toFixed(1)} h`}
+        hint="All-time tracked"
+        color="violet"
+      />
+      <SummaryCard
+        label="Rating"
+        value={Math.round(userDoc.elo || BASE_ELO)}
+        hint={
+          communityRank && communityCount
+            ? `Today: #${communityRank} of ${communityCount}`
+            : "Based on relative effort"
+        }
+        color="amber"
+      />
+
+      {/* Weekly small trend bar */}
+      <div className="col-span-2 md:col-span-4 bg-slate-900/70 border border-slate-800 rounded-2xl px-3.5 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div>
+          <div className="text-[11px] text-slate-400 uppercase tracking-[0.15em]">
+            Weekly trend
+          </div>
+          <div className="mt-1 text-sm text-slate-50">
+            ~{averagePerDay.toFixed(1)} h / day •{" "}
+            <span className="text-sky-300">{consistencyLabel}</span>
+          </div>
         </div>
-        <div className="mt-1 text-xl font-semibold">{Math.round(elo)}</div>
-        <div className="mt-1 text-[11px] text-emerald-300">
-          {elo >= 1300 ? "Elite grinder" : "Climbing…"}
+        <div className="flex-1 flex flex-col gap-1">
+          <div className="flex items-end gap-1 h-10">
+            {weeklySummary.map((d) => {
+              const max = 8; // max hours baseline
+              const height = Math.min(1, d.total / max) * 100;
+              return (
+                <div
+                  key={d.date}
+                  className="flex-1 flex flex-col items-center gap-1"
+                >
+                  <div
+                    className="w-full rounded-full bg-gradient-to-t from-sky-500 to-emerald-400"
+                    style={{ height: `${Math.max(height, 5)}%` }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex justify-between text-[10px] text-slate-400">
+            {weeklySummary.map((d) => (
+              <span key={d.date}>{d.label[0]}</span>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className="rounded-2xl bg-sky-500/10 border border-sky-500/40 p-3">
-        <div className="text-[10px] uppercase tracking-[0.12em] text-sky-200">
-          Streak
-        </div>
-        <div className="mt-1 text-xl font-semibold">{streak}d</div>
-        <div className="mt-1 text-[11px] text-sky-100">
-          Don&apos;t break it tonight
-        </div>
-      </div>
-      <div className="rounded-2xl bg-gradient-to-br from-emerald-500/20 to-sky-500/10 border border-emerald-400/40 p-3 flex flex-col justify-between">
-        <div className="text-[10px] uppercase tracking-[0.12em] text-emerald-200">
-          Vibe Check
-        </div>
-        <div className="mt-1 text-base font-medium">
-          Just study <span className="text-emerald-300">1 more hour</span>
+        <div className="w-full md:w-40">
+          <div className="text-[11px] text-slate-400 mb-1">
+            Today&apos;s target
+          </div>
+          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-sky-500"
+              style={{ width: `${todayProgress * 100}%` }}
+            />
+          </div>
+          <div className="mt-1 text-[11px] text-slate-300">
+            {todayTotalHours.toFixed(1)} / {dailyGoal} h
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-function ExamPicker({ onPick }) {
+function SummaryCard({ label, value, hint, color }) {
+  const colorClasses = {
+    sky: "from-sky-500/20 to-sky-400/10 border-sky-500/50",
+    emerald: "from-emerald-500/20 to-emerald-400/10 border-emerald-500/50",
+    violet: "from-violet-500/20 to-violet-400/10 border-violet-500/50",
+    amber: "from-amber-500/20 to-amber-400/10 border-amber-500/50",
+  }[color || "sky"];
+
   return (
-    <div className="mt-2 rounded-3xl bg-white/5 border border-white/10 p-4">
-      <h2 className="text-base font-semibold">Choose your exam</h2>
-      <p className="text-xs text-slate-300 mt-1">
-        We&apos;ll tune the vibe around this. You can change later.
-      </p>
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        {EXAMS.map((exam) => (
-          <button
-            key={exam}
-            onClick={() => onPick(exam)}
-            className="py-2 rounded-2xl bg-slate-900/70 border border-slate-700 text-sm hover:border-sky-400 hover:bg-sky-500/10 transition flex items-center justify-center gap-1"
-          >
-            <span>{exam}</span>
-          </button>
-        ))}
+    <div
+      className={`bg-gradient-to-br ${colorClasses} rounded-2xl px-3.5 py-3 border shadow-sm`}
+    >
+      <div className="text-[11px] text-slate-200/80 uppercase tracking-[0.15em]">
+        {label}
+      </div>
+      <div className="mt-1 text-base font-semibold text-slate-50">{value}</div>
+      <div className="mt-0.5 text-[11px] text-slate-200/80 line-clamp-1">
+        {hint}
       </div>
     </div>
   );
 }
 
-function HomeTab({ userDoc, onUserDocChange, todayLogs, onNeedRefreshLogs }) {
+// ---------- Dashboard tab ----------
+function DashboardTab({
+  todayLogs,
+  onAddStudySession,
+  todayTotalHours,
+  dailyGoal,
+  weeklySummary,
+}) {
   const [hours, setHours] = useState("");
   const [what, setWhat] = useState("");
   const [saving, setSaving] = useState(false);
 
-  async function handleAddLog(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     const h = parseFloat(hours || "0");
     if (!what.trim() || h <= 0) return;
     try {
       setSaving(true);
-      const today = new Date().toISOString().slice(0, 10);
-
-      await addDoc(collection(db, "studyLogs"), {
-        userId: auth.currentUser.uid,
-        date: today,
-        hours: h,
-        what: what.trim(),
-        createdAt: serverTimestamp(),
-      });
-
-      // Streak logic
-      let streak = userDoc.streak || 0;
-      const lastDate = userDoc.lastStudyDate;
-      if (!lastDate) {
-        streak = 1;
-      } else {
-        const diff = dayDiff(lastDate, today);
-        if (diff === 0) {
-          // same day, no change
-        } else if (diff === 1) {
-          streak += 1;
-        } else if (diff > 1) {
-          streak = 1;
-        }
-      }
-
-      await onUserDocChange({
-        streak,
-        lastStudyDate: today,
-      });
-
+      await onAddStudySession(h, what);
       setHours("");
       setWhat("");
-      onNeedRefreshLogs();
-    } catch (err) {
-      console.error(err);
-      alert("Failed to save study log");
     } finally {
       setSaving(false);
     }
   }
 
-  const totalHoursToday = todayLogs.reduce(
-    (sum, log) => sum + (log.hours || 0),
-    0
-  );
-
   return (
-    <>
-      <div className="rounded-3xl bg-white/5 border border-white/10 p-4">
-        <div className="flex items-center justify-between mb-2">
-          <div>
-            <h2 className="text-base font-semibold">Today&apos;s Study</h2>
-            <p className="text-xs text-slate-300">
-              Log even 15 min. Consistency &gt; motivation.
-            </p>
-          </div>
-          <div className="text-right">
-            <div className="text-[11px] text-slate-400">Today</div>
-            <div className="text-lg font-semibold">
-              {totalHoursToday.toFixed(1)}h
-            </div>
-          </div>
-        </div>
-        <form onSubmit={handleAddLog} className="space-y-2 mt-1 text-sm">
+    <div className="grid md:grid-cols-[2fr,3fr] gap-3 items-start">
+      <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+        <h2 className="text-sm font-medium text-slate-50">Log study session</h2>
+        <p className="text-[11px] text-slate-400 mt-1">
+          Add focused blocks. Honest numbers only.
+        </p>
+
+        <form onSubmit={handleSubmit} className="mt-3 space-y-3 text-sm">
           <div className="flex gap-2">
-            <div className="flex-1">
-              <label className="block text-[11px] text-slate-300 mb-1">
+            <div className="w-24">
+              <label className="block text-[11px] text-slate-400 mb-1">
                 Hours
               </label>
               <input
@@ -408,385 +807,412 @@ function HomeTab({ userDoc, onUserDocChange, todayLogs, onNeedRefreshLogs }) {
                 step="0.25"
                 value={hours}
                 onChange={(e) => setHours(e.target.value)}
-                placeholder="e.g. 2.5"
-                className="w-full rounded-2xl bg-slate-900/80 border border-slate-700 px-3 py-1.5 text-sm outline-none focus:border-sky-400"
+                placeholder="2.5"
+                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-50 outline-none focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500"
               />
             </div>
-            <div className="flex-[2]">
-              <label className="block text-[11px] text-slate-300 mb-1">
-                What did you study?
+            <div className="flex-1">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                What did you work on?
               </label>
               <input
                 value={what}
                 onChange={(e) => setWhat(e.target.value)}
-                placeholder="Arrays + PnC + 20 QA"
-                className="w-full rounded-2xl bg-slate-900/80 border border-slate-700 px-3 py-1.5 text-sm outline-none focus:border-sky-400"
+                placeholder="Algebra, DBMS, QA sets…"
+                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-50 outline-none focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500"
               />
             </div>
           </div>
           <button
+            type="submit"
             disabled={saving}
-            className="w-full mt-1 rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 text-sm font-medium py-2 hover:from-sky-400 hover:to-indigo-400 transition flex items-center justify-center gap-2"
+            className="inline-flex items-center justify-center px-4 py-1.5 rounded-full bg-gradient-to-r from-sky-500 to-emerald-500 text-xs font-medium text-slate-950 hover:from-sky-400 hover:to-emerald-400 disabled:opacity-60"
           >
-            <span>Save today&apos;s grind</span>
-            {saving && (
-              <span className="animate-spin border border-slate-100 border-t-transparent rounded-full h-3 w-3" />
-            )}
+            {saving ? "Saving…" : "Add session"}
           </button>
         </form>
 
-        <div className="mt-3 max-h-40 overflow-y-auto space-y-1">
-          {todayLogs.length === 0 ? (
-            <p className="text-[11px] text-slate-400">
-              No logs yet. Add at least one small session and keep the streak
-              alive.
-            </p>
-          ) : (
-            todayLogs.map((log) => (
-              <div
-                key={log.id}
-                className="flex items-start justify-between text-xs bg-slate-900/60 border border-slate-800 rounded-2xl px-3 py-1.5"
-              >
-                <div className="pr-2">
-                  <div className="font-medium text-slate-100">{log.hours}h</div>
-                  <div className="text-[11px] text-slate-300">{log.what}</div>
-                </div>
-              </div>
-            ))
-          )}
+        <div className="mt-4 border-t border-slate-800 pt-3">
+          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+            <span>Today&apos;s goal</span>
+            <span>
+              {todayTotalHours.toFixed(1)} / {dailyGoal} h
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-sky-500"
+              style={{
+                width: `${Math.min(100, (todayTotalHours / dailyGoal) * 100)}%`,
+              }}
+            />
+          </div>
+          <p className="mt-1 text-[11px] text-slate-400">
+            Aim to at least touch your target every day.
+          </p>
         </div>
       </div>
-    </>
+
+      <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-sm font-medium text-slate-50">
+            Today&apos;s log
+          </h2>
+          <div className="text-[11px] text-slate-400">
+            {todayLogs.length} entr
+            {todayLogs.length === 1 ? "y" : "ies"}
+          </div>
+        </div>
+        {todayLogs.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            Nothing logged yet today. Start with a small, focused block.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            {todayLogs.map((log) => (
+              <div
+                key={log.id}
+                className="border border-slate-800 rounded-xl px-3 py-2 text-xs flex justify-between items-start bg-slate-900/80"
+              >
+                <div className="pr-2">
+                  <div className="text-[11px] text-slate-400">{log.date}</div>
+                  <div className="text-slate-50 mt-0.5">{log.what}</div>
+                </div>
+                <div className="text-sm font-semibold text-sky-300">
+                  {log.hours} h
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-3 border-t border-slate-800 pt-3">
+          <div className="text-[11px] text-slate-400 mb-1">
+            Last 7 days snapshot
+          </div>
+          <div className="flex gap-2 text-[10px] text-slate-400">
+            {weeklySummary.map((d) => (
+              <div key={d.date} className="flex-1 text-center">
+                <div className="h-6 rounded-full bg-slate-900 overflow-hidden mb-1">
+                  <div
+                    className="h-full bg-sky-500/80"
+                    style={{
+                      width: "100%",
+                      transformOrigin: "bottom",
+                      transform: `scaleY(${Math.min(d.total / 6, 1) || 0.1})`,
+                    }}
+                  />
+                </div>
+                <div>{d.label}</div>
+                <div className="text-[9px] text-slate-500">
+                  {d.total.toFixed(1)}h
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
-function QuizTab({ userDoc, onUserDocChange }) {
-  const [difficulty, setDifficulty] = useState("medium");
-  const [loading, setLoading] = useState(false);
-  const [questions, setQuestions] = useState([]);
-  const [idx, setIdx] = useState(0);
-  const [answers, setAnswers] = useState([]);
-  const [remaining, setRemaining] = useState(0);
-  const [timerId, setTimerId] = useState(null);
-  const [finished, setFinished] = useState(false);
-
-  const inQuiz = questions.length > 0 && !finished;
-
-  useEffect(() => {
-    if (!inQuiz) return;
-    if (remaining <= 0) {
-      handleFinish(true);
-      return;
-    }
-    const id = setTimeout(() => {
-      setRemaining((s) => s - 1);
-    }, 1000);
-    setTimerId(id);
-    return () => clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remaining, inQuiz]);
-
-  function decodeHtml(html) {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    return doc.documentElement.textContent || "";
-  }
-
-  async function startQuiz() {
-    try {
-      setLoading(true);
-      setFinished(false);
-      setQuestions([]);
-      setAnswers([]);
-      setIdx(0);
-
-      // Open Trivia DB: 5 questions, chosen difficulty, multiple choice
-      const res = await axios.get(`https://opentdb.com/api.php`, {
-        params: {
-          amount: 5,
-          difficulty,
-          type: "multiple",
-        },
-      });
-
-      const data = res.data;
-      const qs = (data.results || []).map((q) => {
-        const incorrect = q.incorrect_answers.map(decodeHtml);
-        const correct = decodeHtml(q.correct_answer);
-        const all = shuffleArray([...incorrect, correct]);
-        const correctIndex = all.indexOf(correct);
-        return {
-          question: decodeHtml(q.question),
-          options: all,
-          correctIndex,
-        };
-      });
-
-      if (!qs.length) {
-        alert("No questions received from API. Try again.");
-        return;
-      }
-
-      setQuestions(qs);
-      setIdx(0);
-      setAnswers(Array(qs.length).fill(null));
-      const baseTime =
-        difficulty === "easy" ? 90 : difficulty === "hard" ? 45 : 60;
-      setRemaining(baseTime);
-    } catch (err) {
-      console.error(err);
-      alert("Failed to fetch questions");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function selectOption(optionIdx) {
-    setAnswers((prev) => {
-      const copy = [...prev];
-      copy[idx] = optionIdx;
-      return copy;
-    });
-  }
-
-  function nextQuestion() {
-    if (idx === questions.length - 1) {
-      handleFinish(false);
-    } else {
-      setIdx((i) => i + 1);
-    }
-  }
-
-  function handleFinish(auto) {
-    setFinished(true);
-    if (timerId) {
-      clearTimeout(timerId);
-    }
-    // calculate score
-    let correct = 0;
-    questions.forEach((q, i) => {
-      if (answers[i] === q.correctIndex) correct += 1;
-    });
-    const percent = (correct / questions.length) * 100;
-
-    let delta = 0;
-    if (percent >= 70) delta = 15;
-    else if (percent >= 40) delta = 0;
-    else delta = -10;
-
-    const newElo = (userDoc.elo || 1200) + delta;
-    onUserDocChange({ elo: newElo });
-
-    alert(
-      `You scored ${correct}/${questions.length} (${percent.toFixed(
-        0
-      )}%). Elo change: ${
-        delta >= 0 ? "+" + delta : delta
-      }. New Elo: ${Math.round(newElo)}`
-    );
-  }
-
-  function resetQuiz() {
-    setQuestions([]);
-    setAnswers([]);
-    setIdx(0);
-    setRemaining(0);
-    setFinished(false);
-    if (timerId) clearTimeout(timerId);
-  }
-
-  const current = questions[idx];
+// ---------- History tab ----------
+function HistoryTab({ allLogs, totalHours }) {
+  const grouped = groupLogsByDate(allLogs);
 
   return (
-    <div className="rounded-3xl bg-white/5 border border-white/10 p-4 mt-2">
+    <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
       <div className="flex items-center justify-between mb-2">
-        <div>
-          <h2 className="text-base font-semibold">Quick Test</h2>
-          <p className="text-xs text-slate-300">
-            5 questions. Time bound. Elo reacts instantly.
-          </p>
+        <h2 className="text-sm font-medium text-slate-50">Study history</h2>
+        <div className="text-[11px] text-slate-400">
+          Total tracked: {totalHours.toFixed(1)} h
         </div>
-        {inQuiz && (
-          <div className="text-xs px-2 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">
-            {remaining}s left
-          </div>
-        )}
       </div>
-
-      {!inQuiz && !finished && (
-        <div className="space-y-3 text-sm">
-          <div>
-            <label className="block text-[11px] text-slate-300 mb-1">
-              Difficulty
-            </label>
-            <div className="flex gap-2">
-              {["easy", "medium", "hard"].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDifficulty(d)}
-                  className={`flex-1 py-2 rounded-2xl border text-xs ${
-                    difficulty === d
-                      ? "bg-sky-500 text-white border-sky-500"
-                      : "bg-slate-900/70 text-slate-200 border-slate-700"
-                  }`}
-                >
-                  {d === "easy"
-                    ? "Easy warmup"
-                    : d === "medium"
-                    ? "Medium grind"
-                    : "Hardcore mode"}
-                </button>
-              ))}
-            </div>
-          </div>
-          <button
-            onClick={startQuiz}
-            disabled={loading}
-            className="w-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-500 text-sm font-medium py-2.5 flex items-center justify-center gap-2 disabled:opacity-60"
-          >
-            <span>Start 5-question test</span>
-            {loading && (
-              <span className="animate-spin border border-white border-t-transparent rounded-full h-3 w-3" />
-            )}
-          </button>
-          <p className="text-[11px] text-slate-400">
-            Questions from Open Trivia DB. Later you plug exam-specific APIs /
-            custom banks.
-          </p>
-        </div>
-      )}
-
-      {inQuiz && current && (
-        <div className="mt-2 space-y-3">
-          <div className="text-xs text-slate-400 flex items-center justify-between">
-            <span>
-              Q{idx + 1}/{questions.length}
-            </span>
-          </div>
-          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-3">
-            <div className="text-sm font-medium leading-snug">
-              {current.question}
-            </div>
-          </div>
-          <div className="space-y-1">
-            {current.options.map((opt, i) => {
-              const selected = answers[idx] === i;
-              return (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => selectOption(i)}
-                  className={`w-full text-left text-xs px-3 py-2 rounded-2xl border transition ${
-                    selected
-                      ? "bg-sky-500/20 border-sky-400 text-sky-50"
-                      : "bg-slate-900/70 border-slate-800 text-slate-200"
-                  }`}
-                >
-                  {opt}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex gap-2 pt-1">
-            <button
-              type="button"
-              onClick={nextQuestion}
-              className="flex-1 rounded-full bg-sky-500 text-xs font-medium py-2"
-            >
-              {idx === questions.length - 1 ? "Finish" : "Next"}
-            </button>
-            <button
-              type="button"
-              onClick={resetQuiz}
-              className="px-3 rounded-full border border-slate-700 text-[11px] text-slate-300"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {finished && (
-        <div className="mt-3 text-xs text-slate-300">
-          <p>Nice run. Check the alert for your Elo change.</p>
-          <button
-            type="button"
-            onClick={resetQuiz}
-            className="mt-2 px-3 py-1.5 rounded-full border border-slate-700"
-          >
-            Back to setup
-          </button>
+      {grouped.length === 0 ? (
+        <p className="text-xs text-slate-400">
+          No sessions recorded yet. Once you log, you&apos;ll see a day-by-day
+          breakdown here.
+        </p>
+      ) : (
+        <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+          {grouped.map(([date, logsForDay]) => {
+            const sum = logsForDay.reduce((s, l) => s + (l.hours || 0), 0);
+            return (
+              <div
+                key={date}
+                className="border border-slate-800 rounded-xl px-3 py-2 bg-slate-900/60"
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <div className="text-xs font-medium text-slate-50">
+                    {date}
+                  </div>
+                  <div className="text-xs font-semibold text-sky-300">
+                    {sum.toFixed(1)} h
+                  </div>
+                </div>
+                <ul className="space-y-1">
+                  {logsForDay.map((log) => (
+                    <li
+                      key={log.id}
+                      className="text-[11px] text-slate-300 flex justify-between gap-2"
+                    >
+                      <span className="truncate">{log.what}</span>
+                      <span className="shrink-0 text-slate-200">
+                        {log.hours} h
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-function ProfileTab({ userDoc }) {
+// ---------- Community tab ----------
+function CommunityTab({ communityToday, currentUserId }) {
+  if (communityToday.length === 0) {
+    return (
+      <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+        <h2 className="text-sm font-medium text-slate-50">
+          Today&apos;s community board
+        </h2>
+        <p className="mt-1 text-xs text-slate-400">
+          No study sessions recorded yet today. Once people log, you&apos;ll see
+          a leaderboard of hours here.
+        </p>
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-2 rounded-3xl bg-white/5 border border-white/10 p-4 space-y-3">
-      <h2 className="text-base font-semibold">Profile</h2>
-      <div className="flex items-center gap-3">
-        <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-sky-400 to-indigo-500 flex items-center justify-center text-xl">
-          ⚡
-        </div>
-        <div>
-          <div className="text-sm font-medium">
-            {userDoc.displayName || "Grinder"}
-          </div>
-          <div className="text-[11px] text-slate-400">
-            {userDoc.exam || "Exam not set"}
-          </div>
+    <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+      <div className="flex items-center justify-between mb-2">
+        <h2 className="text-sm font-medium text-slate-50">
+          Today&apos;s leaderboard
+        </h2>
+        <div className="text-[11px] text-slate-400">
+          {communityToday.length} active studen
+          {communityToday.length === 1 ? "t" : "ts"}
         </div>
       </div>
-      <div className="grid grid-cols-3 gap-2 text-xs">
-        <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-2">
-          <div className="text-[10px] text-slate-400">Elo</div>
-          <div className="text-lg font-semibold">
-            {Math.round(userDoc.elo || 1200)}
-          </div>
-        </div>
-        <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-2">
-          <div className="text-[10px] text-slate-400">Streak</div>
-          <div className="text-lg font-semibold">{userDoc.streak || 0}d</div>
-        </div>
-        <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-2">
-          <div className="text-[10px] text-slate-400">Last studied</div>
-          <div className="text-[11px]">{userDoc.lastStudyDate || "—"}</div>
-        </div>
+      <div className="space-y-1.5">
+        {communityToday.map((entry, index) => {
+          const isYou = entry.userId === currentUserId;
+          const gradientClass = isYou
+            ? "from-sky-500/20 to-emerald-500/10 border-sky-500/70"
+            : "from-slate-900/80 to-slate-900/40 border-slate-800";
+
+          return (
+            <div
+              key={entry.userId}
+              className={`flex items-center justify-between border rounded-xl px-3 py-1.5 text-xs bg-gradient-to-r ${gradientClass}`}
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-5 text-[11px] text-slate-400 text-right">
+                  {index + 1}
+                </div>
+                <div className="h-7 w-7 rounded-full bg-slate-800 flex items-center justify-center text-[10px] font-semibold text-slate-100">
+                  {getInitials(entry.displayName)}
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-slate-50 line-clamp-1 max-w-[140px]">
+                    {isYou ? "You" : entry.displayName}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Elo {Math.round(entry.elo || BASE_ELO)}
+                  </div>
+                </div>
+              </div>
+              <div className="text-xs font-semibold text-sky-300">
+                {entry.totalHours.toFixed(1)} h
+              </div>
+            </div>
+          );
+        })}
       </div>
-      <p className="text-[11px] text-slate-400">
-        Future ideas: followers, 1v1 challenges, QoD leaderboard, exam wise
-        rooms, etc. This is the core grind prototype.
+      <p className="mt-2 text-[11px] text-slate-400">
+        Leaderboard reflects total hours logged for today across all students.
       </p>
     </div>
   );
 }
 
+// ---------- Profile tab ----------
+function ProfileTab({ userDoc, onChangeUser }) {
+  const [name, setName] = useState(userDoc.displayName || "");
+  const [exams, setExams] = useState(userDoc.exams || []);
+  const [dailyGoal, setDailyGoal] = useState(
+    typeof userDoc.dailyGoalHours === "number" ? userDoc.dailyGoalHours : 4
+  );
+  const [saving, setSaving] = useState(false);
+
+  function toggleExam(exam) {
+    setExams((prev) =>
+      prev.includes(exam) ? prev.filter((e) => e !== exam) : [...prev, exam]
+    );
+  }
+
+  async function handleSave(e) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onChangeUser({
+        displayName: name.trim() || "Grinder",
+        exams,
+        dailyGoalHours: dailyGoal,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="grid md:grid-cols-[2fr,3fr] gap-3 items-start">
+      <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+        <h2 className="text-sm font-medium text-slate-50">Profile</h2>
+        <p className="mt-0.5 text-xs text-slate-400">
+          Information used in the app and leaderboard.
+        </p>
+
+        <form onSubmit={handleSave} className="mt-3 space-y-3 text-sm">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Name
+            </label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-sm text-slate-50 outline-none focus:ring-2 focus:ring-sky-500/60 focus:border-sky-500"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Exams you are preparing for
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {EXAM_OPTIONS.map((exam) => {
+                const active = exams.includes(exam);
+                return (
+                  <button
+                    key={exam}
+                    type="button"
+                    onClick={() => toggleExam(exam)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] border ${
+                      active
+                        ? "bg-sky-500/20 text-sky-100 border-sky-400"
+                        : "bg-slate-900 text-slate-300 border-slate-700"
+                    }`}
+                  >
+                    {exam}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Daily target (hours)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min="1"
+                max="10"
+                value={dailyGoal}
+                onChange={(e) => setDailyGoal(parseInt(e.target.value, 10))}
+                className="flex-1 accent-sky-500"
+              />
+              <div className="w-10 text-xs text-right text-slate-100">
+                {dailyGoal} h
+              </div>
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center justify-center px-4 py-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 text-xs font-medium text-slate-950 hover:from-sky-400 hover:to-indigo-400 disabled:opacity-60"
+          >
+            {saving ? "Saving…" : "Save changes"}
+          </button>
+        </form>
+      </div>
+
+      <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 shadow-sm">
+        <h2 className="text-sm font-medium text-slate-50">Study summary</h2>
+        <p className="mt-0.5 text-xs text-slate-400">
+          Overview of your grind based on the data till now.
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+          <ProfileStatCard
+            label="Rating"
+            value={Math.round(userDoc.elo || BASE_ELO)}
+            hint="Moves with your ranking vs others"
+          />
+          <ProfileStatCard
+            label="Total hours"
+            value={`${(userDoc.totalHours || 0).toFixed(1)} h`}
+            hint="Tracked across all days"
+          />
+          <ProfileStatCard
+            label="Streak"
+            value={`${userDoc.streak || 0} days`}
+            hint="Current continuous study streak"
+          />
+          <ProfileStatCard
+            label="Daily target"
+            value={`${userDoc.dailyGoalHours || 4} h`}
+            hint="You can adjust this anytime"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProfileStatCard({ label, value, hint }) {
+  return (
+    <div className="border border-slate-800 rounded-xl px-3 py-2 bg-slate-900/70">
+      <div className="text-[11px] text-slate-400">{label}</div>
+      <div className="mt-1 text-base font-semibold text-slate-50">{value}</div>
+      <div className="mt-0.5 text-[11px] text-slate-500">{hint}</div>
+    </div>
+  );
+}
+
+// ---------- bottom nav ----------
 function BottomNav({ activeTab, setActiveTab }) {
-  const tabs = [
-    { id: "home", label: "Home", icon: "🏠" },
-    { id: "quiz", label: "Quiz", icon: "🧠" },
-    { id: "profile", label: "Profile", icon: "👤" },
+  const items = [
+    { id: "dashboard", label: "Dashboard", Icon: IconDashboard },
+    { id: "history", label: "History", Icon: IconHistory },
+    { id: "community", label: "Community", Icon: IconCommunity },
+    { id: "profile", label: "Profile", Icon: IconProfile },
   ];
 
   return (
-    <nav className="fixed bottom-0 inset-x-0 pb-3 pt-1 px-4 bg-gradient-to-t from-slate-950 via-slate-950/95 to-slate-950/40 border-t border-slate-800">
-      <div className="max-w-md mx-auto flex items-center justify-between gap-2">
-        {tabs.map((t) => {
-          const active = activeTab === t.id;
+    <nav className="fixed bottom-0 inset-x-0 border-t border-slate-800 bg-slate-950/90 backdrop-blur-sm">
+      <div className="max-w-5xl mx-auto px-3 py-1.5 flex items-center justify-between gap-1">
+        {items.map(({ id, label, Icon }) => {
+          const active = activeTab === id;
           return (
             <button
-              key={t.id}
-              onClick={() => setActiveTab(t.id)}
-              className={`flex-1 flex flex-col items-center justify-center py-1.5 rounded-2xl text-[11px] ${
+              key={id}
+              onClick={() => setActiveTab(id)}
+              className={`flex-1 flex flex-col items-center justify-center py-1.5 rounded-2xl transition text-[11px] ${
                 active
-                  ? "bg-sky-500/20 text-sky-300 border border-sky-500/70"
-                  : "text-slate-400 border border-transparent"
+                  ? "text-sky-300 bg-sky-500/15"
+                  : "text-slate-400 hover:bg-slate-900/80"
               }`}
             >
-              <span className="text-lg">{t.icon}</span>
-              <span>{t.label}</span>
+              <Icon
+                className={`w-5 h-5 mb-0.5 ${
+                  active ? "text-sky-300" : "text-slate-400"
+                }`}
+              />
+              <span>{label}</span>
             </button>
           );
         })}
@@ -795,20 +1221,12 @@ function BottomNav({ activeTab, setActiveTab }) {
   );
 }
 
-// helpers
-function shuffleArray(arr) {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-function dayDiff(a, b) {
-  const d1 = new Date(a);
-  const d2 = new Date(b);
-  return Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
+// ---------- small utils ----------
+function getInitials(name) {
+  if (!name) return "?";
+  const parts = name.trim().split(" ");
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
 export default App;
